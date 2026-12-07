@@ -18,6 +18,9 @@
   #msg.out  { background: #2563eb; color: #fff; }
   #msg.warn { background: #f59e0b; color: #1f2937; }
   #msg.err  { background: #dc2626; color: #fff; }
+  #switchCamera { margin-top: 12px; padding: 10px 24px; font-size: 18px; border: 1px solid #9ca3af;
+                  border-radius: 8px; background: #fff; color: #1f2937; cursor: pointer; }
+  #switchCamera:disabled { opacity: 0.5; }
   small { margin-top: 12px; color: #6b7280; }
   button.link { background: none; border: none; color: #6b7280; text-decoration: underline; margin-top: 8px; cursor: pointer; }
 </style>
@@ -26,8 +29,10 @@
 <h1>QR打刻</h1>
 <div id="clock">--:--:--</div>
 <div id="reader"></div>
+<button type="button" id="switchCamera">カメラ切替</button>
 <div id="msg">QRコードをカメラにかざしてください</div>
 <button class="link" id="reset">合言葉を入力し直す</button>
+<button class="link" id="rename">端末名：未登録（変更）</button>
 <small>出勤・退勤は自動で判定されます</small>
 
 <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
@@ -52,6 +57,23 @@ document.getElementById('reset').onclick = () => {
   try { localStorage.removeItem('punch_token'); } catch (e) {}
   getToken();
 };
+
+// 端末名も端末に1回だけ入力して保存（打刻と一緒に送る）
+let deviceName = '';
+try { deviceName = localStorage.getItem('punch_device') || ''; } catch (e) {}
+function showDeviceName() {
+  document.getElementById('rename').textContent = '端末名：' + (deviceName || '未登録') + '（変更）';
+}
+function askDeviceName() {
+  const name = (prompt('この端末の名前を入力してください（例：事務所タブレット）', deviceName) || '').trim();
+  if (name) {
+    deviceName = name;
+    try { localStorage.setItem('punch_device', name); } catch (e) {}
+  }
+  showDeviceName();
+}
+document.getElementById('rename').onclick = askDeviceName;
+if (deviceName) showDeviceName(); else askDeviceName();
 
 // 時計
 setInterval(() => {
@@ -93,7 +115,7 @@ async function onScan(text) {
     const res = await fetch(GAS_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ token: getToken(), id: text })
+      body: JSON.stringify({ token: getToken(), id: text, device: deviceName || '未登録' })
     });
     const data = await res.json();
     if (data.ok && data.type === '出勤') { show(data.message, 'in'); beep(true); }
@@ -108,13 +130,37 @@ async function onScan(text) {
 }
 
 const scanner = new Html5Qrcode('reader');
-scanner.start(
-  { facingMode: 'environment' },                       // 内側カメラ。外側にしたい場合は 'environment'
-    { fps: 10, aspectRatio: 1.0,
-    qrbox: (w, h) => { const s = Math.floor(Math.min(w, h) * 0.75); return { width: s, height: s }; } },
-  onScan,
-  () => {}
-).catch(err => show('カメラを起動できません：' + err, 'err'));
+const switchButton = document.getElementById('switchCamera');
+
+// カメラの向き：'user'＝インカメラ、'environment'＝アウトカメラ（端末ごとに記憶）
+let facing = 'environment';
+try { facing = localStorage.getItem('punch_camera') || facing; } catch (e) {}
+
+async function startCamera() {
+  switchButton.disabled = true; // 起動中の連打防止
+  try {
+    if (scanner.isScanning) await scanner.stop();
+    await scanner.start(
+      { facingMode: facing },
+      { fps: 10, aspectRatio: 1.0,
+        qrbox: (w, h) => { const s = Math.floor(Math.min(w, h) * 0.75); return { width: s, height: s }; } },
+      onScan,
+      () => {}
+    );
+    try { localStorage.setItem('punch_camera', facing); } catch (e) {}
+  } catch (err) {
+    show('カメラを起動できません：' + err, 'err');
+  } finally {
+    switchButton.disabled = false;
+  }
+}
+
+switchButton.onclick = () => {
+  facing = facing === 'user' ? 'environment' : 'user';
+  startCamera();
+};
+
+startCamera();
 </script>
 </body>
 </html>
