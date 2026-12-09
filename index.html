@@ -12,7 +12,7 @@
   #clock { font-size: 40px; font-weight: 700; margin-bottom: 12px; font-variant-numeric: tabular-nums; }
   /* 枠は正方形に固定し、映像は歪ませずに中央を切り抜いて表示する */
   #reader { width: min(92vw, 480px); aspect-ratio: 1 / 1; border-radius: 12px; overflow: hidden; background: #000; position: relative; }
-  #reader video { width: 100% !important; height: 100% !important; object-fit: cover; display: block; }
+  #video { width: 100%; height: 100%; object-fit: cover; display: block; }
   /* QRを合わせる目安の枠（見た目だけで、読み取り範囲には影響しない） */
   #reader::after { content: ""; position: absolute; top: 12.5%; left: 12.5%; width: 75%; height: 75%;
                    border: 3px solid rgba(255,255,255,0.85); border-radius: 12px; pointer-events: none; }
@@ -33,14 +33,15 @@
 <body>
 <h1>QR打刻</h1>
 <div id="clock">--:--:--</div>
-<div id="reader"></div>
+<div id="reader"><video id="video" playsinline muted autoplay></video></div>
+<canvas id="canvas" hidden></canvas>
 <button type="button" id="switchCamera">カメラ切替</button>
 <div id="msg">QRコードをカメラにかざしてください</div>
 <button class="link" id="reset">合言葉を入力し直す</button>
 <button class="link" id="rename">端末名：未登録（変更）</button>
 <small>出勤・退勤は自動で判定されます</small>
 
-<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
 <script>
 // ★ここを書き換える：Apps Scriptをウェブアプリとして公開したときのURL（/exec で終わるもの）
 const GAS_URL = 'https://script.google.com/macros/s/AKfycbyr93pkqZfTtXSzE-u9t3T0dM4irbChEg8gmRtL3yxWhsgVKRvRcMgGFpQ8jucRNuDS/exec';
@@ -80,9 +81,10 @@ function askDeviceName() {
 document.getElementById('rename').onclick = askDeviceName;
 if (deviceName) showDeviceName(); else askDeviceName();
 
-// 時計
+// 時計（日本時間で表示）
 setInterval(() => {
-  document.getElementById('clock').textContent = new Date().toLocaleTimeString('ja-JP', { hour12: false, timeZone: 'Asia/Tokyo' });
+  document.getElementById('clock').textContent =
+    new Date().toLocaleTimeString('ja-JP', { hour12: false, timeZone: 'Asia/Tokyo' });
 }, 500);
 
 const msg = document.getElementById('msg');
@@ -134,27 +136,60 @@ async function onScan(text) {
   }
 }
 
-const scanner = new Html5Qrcode('reader');
+// ---- カメラと読み取り（自前実装） ----
+const video = document.getElementById('video');
+const canvas = document.getElementById('canvas');
+const g2d = canvas.getContext('2d', { willReadFrequently: true });
 const switchButton = document.getElementById('switchCamera');
 
 // カメラの向き：'user'＝インカメラ、'environment'＝アウトカメラ（端末ごとに記憶）
 let facing = 'environment';
 try { facing = localStorage.getItem('punch_camera') || facing; } catch (e) {}
 
+let stream = null;
+let scanning = false;
+let scanTimer = null;
+
+function stopCamera() {
+  scanning = false;
+  clearTimeout(scanTimer);
+  if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+  video.srcObject = null;
+}
+
+function scanLoop() {
+  if (!scanning) return;
+  try {
+    if (video.readyState >= 2 && video.videoWidth > 0) {
+      // 処理を軽くするため、横幅640pxまでに縮小して読み取る
+      const scale = Math.min(1, 640 / video.videoWidth);
+      const w = Math.round(video.videoWidth * scale);
+      const h = Math.round(video.videoHeight * scale);
+      canvas.width = w; canvas.height = h;
+      g2d.drawImage(video, 0, 0, w, h);
+      const img = g2d.getImageData(0, 0, w, h);
+      const code = jsQR(img.data, w, h, { inversionAttempts: 'dontInvert' });
+      if (code && code.data) onScan(code.data.trim());
+    }
+  } catch (e) {}
+  scanTimer = setTimeout(scanLoop, 120);
+}
+
 async function startCamera() {
   switchButton.disabled = true; // 起動中の連打防止
+  stopCamera();
   try {
-    if (scanner.isScanning) await scanner.stop();
-    await scanner.start(
-      { facingMode: facing },
-      // aspectRatio と qrbox は指定しない（映像全体を読み取る。枠の切り抜きと読み取り範囲がずれるのを防ぐため）
-      { fps: 10 },
-      onScan,
-      () => {}
-    );
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: facing }, width: { ideal: 1280 }, height: { ideal: 720 } },
+      audio: false
+    });
+    video.srcObject = stream;
+    await video.play();
     try { localStorage.setItem('punch_camera', facing); } catch (e) {}
+    scanning = true;
+    scanLoop();
   } catch (err) {
-    show('カメラを起動できません：' + err, 'err');
+    show('カメラを起動できません：' + (err && err.name ? err.name : err), 'err');
   } finally {
     switchButton.disabled = false;
   }
