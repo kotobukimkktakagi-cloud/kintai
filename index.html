@@ -13,6 +13,9 @@
   /* 枠は正方形に固定し、映像は歪ませずに中央を切り抜いて表示する */
   #reader { width: min(92vw, 480px); aspect-ratio: 1 / 1; border-radius: 12px; overflow: hidden; background: #000; position: relative; }
   #reader video { width: 100% !important; height: 100% !important; object-fit: cover; display: block; }
+  /* QRを合わせる目安の枠（見た目だけで、読み取り範囲には影響しない） */
+  #reader::after { content: ""; position: absolute; top: 12.5%; left: 12.5%; width: 75%; height: 75%;
+                   border: 3px solid rgba(255,255,255,0.85); border-radius: 12px; pointer-events: none; }
   #msg { margin-top: 16px; width: min(92vw, 480px); min-height: 90px; border-radius: 12px; padding: 14px;
          box-sizing: border-box; font-size: 26px; font-weight: 700; text-align: center;
          display: flex; align-items: center; justify-content: center; background: #e5e7eb; color: #374151; }
@@ -144,9 +147,8 @@ async function startCamera() {
     if (scanner.isScanning) await scanner.stop();
     await scanner.start(
       { facingMode: facing },
-      // aspectRatio は指定しない（iPhoneで映像が潰れる原因になるため）
-      { fps: 10,
-        qrbox: (w, h) => { const s = Math.floor(Math.min(w, h) * 0.75); return { width: s, height: s }; } },
+      // aspectRatio と qrbox は指定しない（映像全体を読み取る。枠の切り抜きと読み取り範囲がずれるのを防ぐため）
+      { fps: 10 },
       onScan,
       () => {}
     );
